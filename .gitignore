@@ -6,3 +6,5 @@ __pycache__/
 .vscode/
 lab_settings.json
 lab_settings.json.tmp
+furia_coach_memory.json
+furia_coach_memory.json.tmp
