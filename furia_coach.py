@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 from aiogram.types import Message
+from furia_coach_video import video_content, CoachVideoError
 
 PROMPT = Path(__file__).with_name("furia_coach_prompt.txt").read_text(encoding="utf-8")
 MAX_HISTORY = 12
@@ -53,12 +54,21 @@ def register_coach(dp, client, enabled, record_event, record_ai_call, record_usa
                         return
             await message.answer("Фурия: тренерский режим. Задавай вопрос. /reset — очистить контекст.")
             return
-        if not message.text:
-            await message.answer("Пока принимаю только текст. Видео подключим отдельно.")
+        video = getattr(message, "video", None)
+        if not message.text and not video:
+            await message.answer("Пришли текст или короткое видео упражнения до 30 секунд и 20 МБ.")
             return
         async with lock:
             try:
-                request = load_history(owner) + [{"role": "user", "content": message.text[:6000]}]
+                history = load_history(owner)
+                if video:
+                    caption = message.caption or ""
+                    content = await video_content(message.bot, video, caption)
+                    user_text = "[Видео упражнения] " + caption[:2000]
+                else:
+                    user_text = message.text[:6000]
+                    content = user_text
+                request = history + [{"role": "user", "content": content}]
                 record_ai_call("furia", "generation")
                 response = await asyncio.to_thread(
                     client.responses.create,
@@ -72,13 +82,16 @@ def register_coach(dp, client, enabled, record_event, record_ai_call, record_usa
                 answer = response.output_text
                 if not answer:
                     raise ValueError("Empty coach response")
+            except CoachVideoError as exc:
+                await message.answer(str(exc))
+                return
             except Exception:
                 record_event("furia", "error")
-                await message.answer("Не удалось получить ответ. Попробуй позже.")
+                await message.answer("Не удалось получить ответ или обработать видео. Попробуй позже.")
                 return
             answer = plain_text(answer)
             try:
-                save_history(owner, request + [{"role": "assistant", "content": answer}])
+                save_history(owner, history + [{"role": "user", "content": user_text}, {"role": "assistant", "content": answer}])
             except Exception:
                 record_event("furia", "error")
                 await message.answer("Внимание: не удалось сохранить контекст.")
