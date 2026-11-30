@@ -1411,6 +1411,10 @@ async def generate_furia_comment(
 # /START
 # =========================================================
 
+from furia_coach import register_coach
+
+register_coach(dp, client, get_bot_enabled, record_event, record_ai_call, record_furia_usage)
+
 @dp.message(CommandStart())
 async def start_handler(message: Message):
 
