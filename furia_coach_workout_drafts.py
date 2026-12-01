@@ -22,8 +22,11 @@ def database():
         yield conn
 
 
-def create_draft(owner, client_id, workout):
-    payload = json.dumps(validate(workout), ensure_ascii=False)
+def create_draft(owner, client_id, workout, edit_id=None):
+    data = validate(workout)
+    if edit_id is not None:
+        data["edit_id"] = edit_id
+    payload = json.dumps(data, ensure_ascii=False)
     draft_id = str(uuid.uuid4())
     with database() as conn:
         conn.execute(
@@ -42,7 +45,10 @@ def get_draft(owner, client_id):
             "SELECT id, payload FROM workout_drafts WHERE owner=? AND client_id=?",
             (owner, client_id),
         ).fetchone()
-        return {"id": row["id"], "workout": validate(json.loads(row["payload"]))} if row else None
+        if not row:
+            return None
+        data = json.loads(row["payload"])
+        return {"id": row["id"], "workout": validate(data), "edit_id": data.get("edit_id")}
 
 
 def cancel_draft(owner, client_id, draft_id):
@@ -73,7 +79,19 @@ def confirm_draft(owner, client_id, draft_id):
         ).fetchone()
         if not row:
             return None
-        data = validate(json.loads(row["payload"]))
+        raw = json.loads(row["payload"])
+        data = validate(raw)
+        edit_id = raw.get("edit_id")
+        if edit_id is not None:
+            if not conn.execute(
+                "UPDATE workouts SET workout_date=?, title=?, notes=? WHERE owner=? AND client_id=? AND id=?",
+                (data["date"], data["title"], data["notes"], owner, client_id, edit_id),
+            ).rowcount:
+                return None
+            conn.execute("DELETE FROM workout_exercises WHERE workout_id=?", (edit_id,))
+            _insert_exercises(conn, edit_id, data["exercises"])
+            conn.execute("DELETE FROM workout_drafts WHERE id=?", (draft_id,))
+            return edit_id
         workout_id = conn.execute(
             """INSERT INTO workouts(owner, client_id, workout_date, title, notes, request_id)
                VALUES (?, ?, ?, ?, ?, ?)""",
