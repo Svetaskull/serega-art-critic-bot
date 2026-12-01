@@ -1,4 +1,7 @@
 import os
+import json
+import furia_coach_workouts as journal
+import furia_coach_workout_drafts as drafts
 import tempfile
 import unittest
 from pathlib import Path
@@ -29,6 +32,7 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         dp = Dispatcher()
         coach.register_coach(dp, self.api, lambda _: True, Mock(), Mock(), Mock())
         self.handler = dp.message.handlers[0].callback
+        self.callback = dp.callback_query.handlers[0].callback
 
     async def send(self, text=None, video=None, owner=123):
         message = SimpleNamespace(
@@ -126,6 +130,43 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(db.get_client("123", a)["profile"], "updated")
         self.assertEqual(db.get_client("123", a)["notes"], "observation")
         self.api.responses.create.assert_not_called()
+
+    async def test_workout_flow_and_context(self):
+        await self.send("/addclient A | profile A")
+        a = db.active_client("123")
+        data = {"date":"2026-12-01","exercises":[{"name":"ConfirmedBench","sets":[{"weight_kg":90,"reps":5,"load_type":"external"}]}]}
+        self.api.responses.create.return_value.output_text = json.dumps({"workout":data})
+        await self.send("/workout bench 90 kg 5 reps", owner=456)
+        self.api.responses.create.assert_not_called()
+        message = await self.send("/workout bench 90 kg 5 reps")
+        draft = drafts.get_draft("123", a)
+        self.assertIsNotNone(draft)
+        self.assertEqual(journal.list_workouts("123", a), [])
+        keyboard = message.answer.call_args.kwargs["reply_markup"]
+        key = keyboard.inline_keyboard[0][0].callback_data
+        query = SimpleNamespace(data=key, from_user=SimpleNamespace(id=456),
+                                message=message, answer=AsyncMock())
+        await self.callback(query)
+        self.assertEqual(journal.list_workouts("123", a), [])
+        query.from_user.id = 123
+        await self.send("/addclient B | profile B")
+        await self.callback(query)
+        self.assertEqual(journal.list_workouts("123", a), [])
+        await self.send(f"/client {a}")
+        await self.callback(query)
+        await self.callback(query)
+        self.assertEqual(len(journal.list_workouts("123", a)), 1)
+        self.api.responses.create.reset_mock()
+        await self.send("/workouts")
+        wid = journal.list_workouts("123", a)[0]["id"]
+        await self.send(f"/workout {wid}")
+        self.api.responses.create.assert_not_called()
+        self.api.responses.create.return_value.output_text = "test answer"
+        await self.send("progress?")
+        self.assertIn("ConfirmedBench", str(self.request()))
+        await self.send("/coach")
+        await self.send("general question")
+        self.assertNotIn("ConfirmedBench", str(self.request()))
 
 
 if __name__ == "__main__":
