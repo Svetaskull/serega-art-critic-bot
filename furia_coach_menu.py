@@ -67,7 +67,7 @@ async def handle_client_command(message, owner):
                 await reply(message, "Заметка сохранена.")
         elif command == "/deleteclient":
             if arg != f"{active} CONFIRM":
-                await reply(message, f"Удаление карточки, заметок и контекста необратимо. Для подтверждения: /deleteclient {active} CONFIRM")
+                await reply(message, f"Удаление карточки, заметок, контекста, тренировок и черновиков необратимо. Для подтверждения: /deleteclient {active} CONFIRM")
             else:
                 db.delete_client(owner, active)
                 await reply(message, "Карточка удалена. Общий тренерский режим.", reply_markup=ReplyKeyboardRemove())
