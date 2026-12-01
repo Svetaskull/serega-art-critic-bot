@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 from aiogram.types import Message
+from furia_coach_workout_menu import handle_workout_command, handle_workout_callback
 import furia_coach_clients as clients
 from furia_coach_menu import handle_client_command
 from furia_coach_video import video_content, CoachVideoError
@@ -39,6 +40,21 @@ def plain_text(answer):
 def register_coach(dp, client, enabled, record_event, record_ai_call, record_usage):
     lock = asyncio.Lock()
 
+    @dp.callback_query(lambda query: bool(query.data and query.data.startswith("fw:")))
+    async def workout_callback(query):
+        owner = os.getenv("FURIA_COACH_OWNER_ID", "").strip()
+        if (not owner.isdecimal() or str(query.from_user.id) != owner
+                or not query.message or query.message.chat.type != "private"
+                or not enabled("furia")):
+            await query.answer()
+            return
+        async with lock:
+            try:
+                await handle_workout_callback(query, owner)
+            except Exception:
+                record_event("furia", "error")
+                await query.answer("Не удалось выполнить действие. Проверь журнал.", show_alert=True)
+
     @dp.message(lambda message: message.chat.type == "private")
     async def coach_handler(message: Message):
         owner = os.getenv("FURIA_COACH_OWNER_ID", "").strip()
@@ -49,6 +65,8 @@ def register_coach(dp, client, enabled, record_event, record_ai_call, record_usa
         async with lock:
             try:
                 if await handle_client_command(message, owner):
+                    return
+                if await handle_workout_command(message, owner, client, record_ai_call, record_usage):
                     return
                 active = clients.active_client(owner)
                 profile = clients.get_client(owner, active) if active is not None else None
@@ -61,7 +79,7 @@ def register_coach(dp, client, enabled, record_event, record_ai_call, record_usa
                             clients.save_client_history(owner, active, [])
                         else:
                             save_history(owner, [])
-                    await message.answer(f"Фурия: {scope}. /clients — подопечные, /coach — общий режим, /reset — очистить текущий контекст.", parse_mode=None)
+                    await message.answer(f"Фурия: {scope}. /clients — подопечные, /coach — общий режим, /reset — очистить текущий контекст, /workout — записать тренировку, /workouts — журнал.", parse_mode=None)
                     return
                 video = getattr(message, "video", None)
                 if not message.text and not video:
