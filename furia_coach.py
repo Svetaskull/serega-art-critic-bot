@@ -30,6 +30,62 @@ def save_history(owner, history):
     os.replace(temp, MEMORY_FILE)
 
 
+
+from persistent_storage import (
+    PostgresStorage,
+    StorageIntegrityError,
+    get_backend,
+)
+
+
+def read_coach_history(owner):
+    if get_backend() == "local":
+        return load_history(owner), None
+
+    storage = PostgresStorage()
+    document = storage.read("furia_coach_memory")
+    data = document.payload
+
+    if data.get("owner") != owner:
+        raise StorageIntegrityError("Coach owner mismatch")
+
+    history = data.get("history")
+
+    if not isinstance(history, list) or any(
+        not isinstance(m, dict)
+        or m.get("role") not in ("user", "assistant")
+        or not isinstance(m.get("content"), str)
+        for m in history
+    ):
+        raise StorageIntegrityError("Invalid coach history")
+
+    return history[-MAX_HISTORY:], document.revision
+
+
+def write_coach_history(owner, history, revision):
+    if get_backend() == "local":
+        save_history(owner, history)
+        return
+
+    if revision is None:
+        raise StorageIntegrityError("Missing coach revision")
+
+    PostgresStorage().write(
+        "furia_coach_memory",
+        {"owner": owner, "history": history[-MAX_HISTORY:]},
+        revision,
+    )
+
+
+def reset_coach_history(owner):
+    if get_backend() == "local":
+        save_history(owner, [])
+        return
+
+    _, revision = read_coach_history(owner)
+    write_coach_history(owner, [], revision)
+
+
 def plain_text(answer):
     return re.sub(r'^#{1,6}\s+', '', answer, flags=re.MULTILINE).replace('**', '').replace('__', '')
 
@@ -48,7 +104,7 @@ def register_coach(dp, client, enabled, record_event, record_ai_call, record_usa
             async with lock:
                 if message.text == "/reset":
                     try:
-                        save_history(owner, [])
+                        await asyncio.to_thread(reset_coach_history, owner)
                     except Exception:
                         await message.answer("Не удалось очистить память. Попробуй позже.")
                         return
@@ -60,7 +116,7 @@ def register_coach(dp, client, enabled, record_event, record_ai_call, record_usa
             return
         async with lock:
             try:
-                history = load_history(owner)
+                history, revision = await asyncio.to_thread(read_coach_history, owner)
                 if video:
                     caption = message.caption or ""
                     content = await video_content(message.bot, video, caption)
@@ -91,7 +147,12 @@ def register_coach(dp, client, enabled, record_event, record_ai_call, record_usa
                 return
             answer = plain_text(answer)
             try:
-                save_history(owner, history + [{"role": "user", "content": user_text}, {"role": "assistant", "content": answer}])
+                await asyncio.to_thread(
+                    write_coach_history,
+                    owner,
+                    history + [{"role": "user", "content": user_text}, {"role": "assistant", "content": answer}],
+                    revision,
+                )
             except Exception:
                 record_event("furia", "error")
                 await message.answer("Внимание: не удалось сохранить контекст.")
