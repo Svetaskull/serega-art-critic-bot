@@ -1,3 +1,4 @@
+from storage_async import storage_call
 from bot_memory import BotMemory
 import asyncio
 import random
@@ -185,7 +186,7 @@ async def get_image_data(photo_file_id):
         )
 
     except Exception as e:
-        record_mark_failure(e, 'handle_update')
+        await storage_call(record_mark_failure, e, 'handle_update')
 
         print("⚠️ Не удалось загрузить фотографию:")
         print(type(e).__name__)
@@ -1106,7 +1107,7 @@ async def process_video(video):
         )
 
     except Exception as e:
-        record_mark_failure(e, 'handle_update')
+        await storage_call(record_mark_failure, e, 'handle_update')
 
         print(
             "⚠️ Не удалось обработать видео:"
@@ -1318,7 +1319,7 @@ async def generate_mark_comment(
         )
 
     # Lab v1.0: one attempted OpenAI generation per actual SDK call.
-    record_ai_call('mark', 'generation')
+    await storage_call(record_ai_call, 'mark', 'generation')
     # OpenAI SDK здесь синхронный. Выносим вызов в отдельный
     # поток, чтобы Марк не блокировал общий event loop сервера.
     response = await asyncio.to_thread(
@@ -1333,7 +1334,7 @@ async def generate_mark_comment(
         ]
     )
 
-    record_mark_usage(response, 'generation')
+    await storage_call(record_mark_usage, response, 'generation')
 
     return response.output_text
 
@@ -1350,8 +1351,8 @@ async def channel_post_handler(
     message: Message
 ):
 
-    if not get_bot_enabled('mark'):
-        record_event('mark', 'skipped')
+    if not await storage_call(get_bot_enabled, 'mark'):
+        await storage_call(record_event, 'mark', 'skipped')
         return
 
     post = (
@@ -1379,10 +1380,10 @@ async def channel_post_handler(
     # 70% ВЕРОЯТНОСТЬ
     # -----------------------------------------------------
 
-    probability, delay_min, delay_max = get_bot_settings("mark")
+    probability, delay_min, delay_max = await storage_call(get_bot_settings, "mark")
 
     if random.random() > probability:
-        record_event('mark', 'skipped')
+        await storage_call(record_event, 'mark', 'skipped')
 
         print(
             "😴 Марк решил промолчать."
@@ -1484,8 +1485,8 @@ async def channel_post_handler(
         )
 
     except Exception as e:
-        record_event('mark', 'errors')
-        record_mark_failure(e, 'generation')
+        await storage_call(record_event, 'mark', 'errors')
+        await storage_call(record_mark_failure, e, 'generation')
 
         print("❌ Ошибка OpenAI:")
         print(type(e).__name__)
@@ -1512,8 +1513,8 @@ async def channel_post_handler(
     # ОТПРАВКА
     # -----------------------------------------------------
 
-    if not get_bot_enabled('mark'):
-        record_event('mark', 'skipped')
+    if not await storage_call(get_bot_enabled, 'mark'):
+        await storage_call(record_event, 'mark', 'skipped')
         return
 
     try:
@@ -1523,11 +1524,11 @@ async def channel_post_handler(
                 comment
             )
         )
-        record_event('mark', 'sent')
+        await storage_call(record_event, 'mark', 'sent')
 
     except Exception as e:
-        record_event('mark', 'errors')
-        record_mark_failure(e, 'send_message')
+        await storage_call(record_event, 'mark', 'errors')
+        await storage_call(record_mark_failure, e, 'send_message')
 
         print(
             "❌ Не удалось "
@@ -1599,8 +1600,8 @@ async def reply_to_mark_handler(
     message: Message
 ):
 
-    if not get_bot_enabled('mark'):
-        record_event('mark', 'skipped')
+    if not await storage_call(get_bot_enabled, 'mark'):
+        await storage_call(record_event, 'mark', 'skipped')
         return
 
     replied_message = (
@@ -1757,8 +1758,8 @@ async def reply_to_mark_handler(
         )
 
     except Exception as e:
-        record_event('mark', 'errors')
-        record_mark_failure(e, 'generation')
+        await storage_call(record_event, 'mark', 'errors')
+        await storage_call(record_mark_failure, e, 'generation')
 
         print("❌ Ошибка OpenAI:")
         print(type(e).__name__)
@@ -1777,8 +1778,8 @@ async def reply_to_mark_handler(
     # ОТПРАВКА
     # -----------------------------------------------------
 
-    if not get_bot_enabled('mark'):
-        record_event('mark', 'skipped')
+    if not await storage_call(get_bot_enabled, 'mark'):
+        await storage_call(record_event, 'mark', 'skipped')
         return
 
     try:
@@ -1788,11 +1789,11 @@ async def reply_to_mark_handler(
                 answer
             )
         )
-        record_event('mark', 'sent')
+        await storage_call(record_event, 'mark', 'sent')
 
     except Exception as e:
-        record_event('mark', 'errors')
-        record_mark_failure(e, 'send_message')
+        await storage_call(record_event, 'mark', 'errors')
+        await storage_call(record_mark_failure, e, 'send_message')
 
         print(
             "❌ Не удалось "

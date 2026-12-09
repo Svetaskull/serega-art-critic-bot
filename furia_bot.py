@@ -1,3 +1,4 @@
+from storage_async import storage_call
 from bot_memory import BotMemory
 import asyncio
 import random
@@ -200,7 +201,7 @@ async def get_image_data(photo_file_id):
         )
 
     except Exception as e:
-        record_furia_failure(e, 'handle_update')
+        await storage_call(record_furia_failure, e, 'handle_update')
 
         print("⚠️ Не удалось загрузить фотографию:")
         print(type(e).__name__)
@@ -1121,7 +1122,7 @@ async def process_video(video):
         )
 
     except Exception as e:
-        record_furia_failure(e, 'handle_update')
+        await storage_call(record_furia_failure, e, 'handle_update')
 
         print(
             "⚠️ Не удалось обработать видео:"
@@ -1333,7 +1334,7 @@ async def generate_furia_comment(
         )
 
     # Lab v1.0: count one generation attempt before the SDK call.
-    record_ai_call('furia', 'generation')
+    await storage_call(record_ai_call, 'furia', 'generation')
     # OpenAI-клиент синхронный. В облачной версии Фурия живёт
     # в одном процессе с другими ботами, поэтому уводим запрос
     # в отдельный поток и не блокируем общий event loop.
@@ -1349,7 +1350,7 @@ async def generate_furia_comment(
         ]
     )
 
-    record_furia_usage(response, 'generation')
+    await storage_call(record_furia_usage, response, 'generation')
     return response.output_text
 
 
@@ -1364,13 +1365,13 @@ register_coach(dp, client, get_bot_enabled, record_event, record_ai_call, record
 @dp.message(CommandStart())
 async def start_handler(message: Message):
 
-    if not get_bot_enabled('furia'):
+    if not await storage_call(get_bot_enabled, 'furia'):
         return
 
     await message.answer(
         "Фурия на месте. Кто тут опять хуйнёй занимается?"
     )
-    record_event('furia', 'sent')
+    await storage_call(record_event, 'furia', 'sent')
 
 
 # =========================================================
@@ -1385,8 +1386,8 @@ async def channel_post_handler(
     message: Message
 ):
 
-    if not get_bot_enabled('furia'):
-        record_event('furia', 'skipped')
+    if not await storage_call(get_bot_enabled, 'furia'):
+        await storage_call(record_event, 'furia', 'skipped')
         return
 
     post = (
@@ -1414,10 +1415,10 @@ async def channel_post_handler(
     # 70% ВЕРОЯТНОСТЬ
     # -----------------------------------------------------
 
-    probability, delay_min, delay_max = get_bot_settings("furia")
+    probability, delay_min, delay_max = await storage_call(get_bot_settings, "furia")
 
     if random.random() > probability:
-        record_event('furia', 'skipped')
+        await storage_call(record_event, 'furia', 'skipped')
 
         print(
             "😴 Фурия решил промолчать."
@@ -1519,8 +1520,8 @@ async def channel_post_handler(
         )
 
     except Exception as e:
-        record_event('furia', 'errors')
-        record_furia_failure(e, 'generation')
+        await storage_call(record_event, 'furia', 'errors')
+        await storage_call(record_furia_failure, e, 'generation')
 
         print("❌ Ошибка OpenAI:")
         print(type(e).__name__)
@@ -1547,8 +1548,8 @@ async def channel_post_handler(
     # ОТПРАВКА
     # -----------------------------------------------------
 
-    if not get_bot_enabled('furia'):
-        record_event('furia', 'skipped')
+    if not await storage_call(get_bot_enabled, 'furia'):
+        await storage_call(record_event, 'furia', 'skipped')
         return
 
     try:
@@ -1558,11 +1559,11 @@ async def channel_post_handler(
                 comment
             )
         )
-        record_event('furia', 'sent')
+        await storage_call(record_event, 'furia', 'sent')
 
     except Exception as e:
-        record_event('furia', 'errors')
-        record_furia_failure(e, 'send_message')
+        await storage_call(record_event, 'furia', 'errors')
+        await storage_call(record_furia_failure, e, 'send_message')
 
         print(
             "❌ Не удалось "
@@ -1634,8 +1635,8 @@ async def reply_to_furia_handler(
     message: Message
 ):
 
-    if not get_bot_enabled('furia'):
-        record_event('furia', 'skipped')
+    if not await storage_call(get_bot_enabled, 'furia'):
+        await storage_call(record_event, 'furia', 'skipped')
         return
 
     replied_message = (
@@ -1792,8 +1793,8 @@ async def reply_to_furia_handler(
         )
 
     except Exception as e:
-        record_event('furia', 'errors')
-        record_furia_failure(e, 'generation')
+        await storage_call(record_event, 'furia', 'errors')
+        await storage_call(record_furia_failure, e, 'generation')
 
         print("❌ Ошибка OpenAI:")
         print(type(e).__name__)
@@ -1812,8 +1813,8 @@ async def reply_to_furia_handler(
     # ОТПРАВКА
     # -----------------------------------------------------
 
-    if not get_bot_enabled('furia'):
-        record_event('furia', 'skipped')
+    if not await storage_call(get_bot_enabled, 'furia'):
+        await storage_call(record_event, 'furia', 'skipped')
         return
 
     try:
@@ -1823,11 +1824,11 @@ async def reply_to_furia_handler(
                 answer
             )
         )
-        record_event('furia', 'sent')
+        await storage_call(record_event, 'furia', 'sent')
 
     except Exception as e:
-        record_event('furia', 'errors')
-        record_furia_failure(e, 'send_message')
+        await storage_call(record_event, 'furia', 'errors')
+        await storage_call(record_furia_failure, e, 'send_message')
 
         print(
             "❌ Не удалось "

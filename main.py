@@ -1,3 +1,4 @@
+from storage_async import storage_call
 import asyncio
 import base64
 import hashlib
@@ -378,12 +379,12 @@ async def start_handler(
     message: Message
 ):
 
-    if not lab_control.get_bot_enabled('serega'):
+    if not await storage_call(lab_control.get_bot_enabled, 'serega'):
         return
 
     if message.chat.type == "private":
-        if private_access_allowed(message):
-            lab_control.touch_private_user(message.from_user.id)
+        if await storage_call(private_access_allowed, message):
+            await storage_call(lab_control.touch_private_user, message.from_user.id)
             await message.answer(
                 "Серёга на месте. 🎨 Присылай изображение и напиши, "
                 "что именно проверить. Можешь задавать уточняющие вопросы. "
@@ -396,7 +397,7 @@ async def start_handler(
             )
     else:
         await message.answer("Серёга на месте.")
-    lab_control.record_event('serega', 'sent')
+    await storage_call(lab_control.record_event, 'serega', 'sent')
 
 
 # =========================================================
@@ -410,8 +411,8 @@ async def channel_post_handler(
     message: Message
 ):
 
-    if not lab_control.get_bot_enabled('serega'):
-        lab_control.record_event('serega', 'skipped')
+    if not await storage_call(lab_control.get_bot_enabled, 'serega'):
+        await storage_call(lab_control.record_event, 'serega', 'skipped')
         return
 
     # Нас интересуют только изображения.
@@ -488,14 +489,14 @@ async def channel_post_handler(
         # Поэтому комментарий оказывается
         # в связанной группе обсуждения.
 
-        if not lab_control.get_bot_enabled('serega'):
-            lab_control.record_event('serega', 'skipped')
+        if not await storage_call(lab_control.get_bot_enabled, 'serega'):
+            await storage_call(lab_control.record_event, 'serega', 'skipped')
             return
 
         await message.reply(
             comment
         )
-        lab_control.record_event('serega', 'sent')
+        await storage_call(lab_control.record_event, 'serega', 'sent')
 
 
         print("")
@@ -506,8 +507,8 @@ async def channel_post_handler(
 
     except Exception as e:
 
-        lab_control.record_event('serega', 'errors')
-        record_failure('serega', e)
+        await storage_call(lab_control.record_event, 'serega', 'errors')
+        await storage_call(record_failure, 'serega', e)
         print("")
         print(
             "❌ СЕРЁГА НЕ СМОГ "
@@ -582,8 +583,7 @@ def private_access_allowed(message: Message) -> bool:
     return (
         message.from_user is not None
         and (
-            message.from_user.id in PRIVATE_ALLOWED_IDS
-            or lab_control.is_private_user_allowed(message.from_user.id)
+            lab_control.is_private_user_allowed(message.from_user.id)
         )
     )
 
@@ -742,10 +742,10 @@ def private_split_text(text: str, limit: int = PRIVATE_TELEGRAM_CHUNK_CHARS) -> 
 async def private_answer(message: Message, text: str):
     for part in private_split_text(text):
         # Access can be revoked while an AI response is being generated.
-        if not private_access_allowed(message):
+        if not await storage_call(private_access_allowed, message):
             return
         await message.answer(part)
-        lab_control.record_event("serega", "sent")
+        await storage_call(lab_control.record_event, "serega", "sent")
 
 
 async def private_process_messages(messages: list[Message]):
@@ -757,11 +757,11 @@ async def private_process_messages(messages: list[Message]):
 
     async with lock:
         try:
-            if not lab_control.get_bot_enabled("serega"):
-                lab_control.record_event("serega", "skipped")
+            if not await storage_call(lab_control.get_bot_enabled, "serega"):
+                await storage_call(lab_control.record_event, "serega", "skipped")
                 return
-            if not private_access_allowed(message):
-                lab_control.record_event("serega", "skipped")
+            if not await storage_call(private_access_allowed, message):
+                await storage_call(lab_control.record_event, "serega", "skipped")
                 return
 
             state = private_session(chat_id)
@@ -837,14 +837,14 @@ async def private_process_messages(messages: list[Message]):
 
             # Один альбом = один платный запрос. Резервируем до вызова ИИ,
             # атомарно и с сохранением в /data; ошибки ИИ тоже расходуют квоту.
-            quota = lab_control.reserve_private_request(message.from_user.id)
+            quota = await storage_call(lab_control.reserve_private_request, message.from_user.id)
             if quota != 'ok':
                 if quota == 'limit':
                     await private_answer(message, "Лимит запросов исчерпан. Попроси администратора Лаборатории увеличить его или сбросить счётчик.")
                 elif quota == 'unavailable':
                     await private_answer(message, "Учёт запросов временно недоступен. Попробуй позже.")
                 else:
-                    lab_control.record_event('serega', 'skipped')
+                    await storage_call(lab_control.record_event, 'serega', 'skipped')
                 return
 
             # Сохраняем набор только после проверки всех лимитов.
@@ -864,8 +864,8 @@ async def private_process_messages(messages: list[Message]):
                 history_question,
             )
 
-            if not lab_control.get_bot_enabled("serega") or not private_access_allowed(message):
-                lab_control.record_event("serega", "skipped")
+            if not await storage_call(lab_control.get_bot_enabled, "serega") or not await storage_call(private_access_allowed, message):
+                await storage_call(lab_control.record_event, "serega", "skipped")
                 return
 
             await private_answer(message, answer)
@@ -877,10 +877,10 @@ async def private_process_messages(messages: list[Message]):
             state["updated"] = time.monotonic()
 
         except Exception as exc:
-            lab_control.record_event("serega", "errors")
-            record_failure("serega", exc)
+            await storage_call(lab_control.record_event, "serega", "errors")
+            await storage_call(record_failure, "serega", exc)
             print("❌ Серёга 2.2: ошибка личного режима:", type(exc).__name__, str(exc)[:300])
-            if lab_control.get_bot_enabled("serega") and private_access_allowed(message):
+            if await storage_call(lab_control.get_bot_enabled, "serega") and await storage_call(private_access_allowed, message):
                 await private_answer(message, "Не смог обработать запрос. Попробуй ещё раз чуть позже.")
 
 
@@ -905,14 +905,14 @@ async def private_flush_album(key: tuple):
 
 @dp.message(Command("reset"), F.chat.type == "private")
 async def private_reset_handler(message: Message):
-    if not lab_control.get_bot_enabled("serega"):
-        lab_control.record_event("serega", "skipped")
+    if not await storage_call(lab_control.get_bot_enabled, "serega"):
+        await storage_call(lab_control.record_event, "serega", "skipped")
         return
-    if not private_access_allowed(message):
+    if not await storage_call(private_access_allowed, message):
         await message.answer("Личный режим Серёги пока не открыт для этого аккаунта.")
         return
 
-    lab_control.touch_private_user(message.from_user.id)
+    await storage_call(lab_control.touch_private_user, message.from_user.id)
     chat_id = message.chat.id
     # Отменяем ещё не собранные альбомы, чтобы они не вернулись после /reset.
     for key, album in list(private_albums.items()):
@@ -928,13 +928,13 @@ async def private_reset_handler(message: Message):
 
 @dp.message(Command("images"), F.chat.type == "private")
 async def private_images_handler(message: Message):
-    if not lab_control.get_bot_enabled("serega"):
-        lab_control.record_event("serega", "skipped")
+    if not await storage_call(lab_control.get_bot_enabled, "serega"):
+        await storage_call(lab_control.record_event, "serega", "skipped")
         return
-    if not private_access_allowed(message):
+    if not await storage_call(private_access_allowed, message):
         await message.answer("Личный режим Серёги пока не открыт для этого аккаунта.")
         return
-    lab_control.touch_private_user(message.from_user.id)
+    await storage_call(lab_control.touch_private_user, message.from_user.id)
     lock = private_chat_locks.setdefault(message.chat.id, asyncio.Lock())
     async with lock:
         count = len(private_session(message.chat.id)["images"])
@@ -947,11 +947,11 @@ async def private_images_handler(message: Message):
 
 @dp.message(F.chat.type == "private")
 async def private_art_director_handler(message: Message):
-    if not lab_control.get_bot_enabled("serega"):
-        lab_control.record_event("serega", "skipped")
+    if not await storage_call(lab_control.get_bot_enabled, "serega"):
+        await storage_call(lab_control.record_event, "serega", "skipped")
         return
 
-    if not private_access_allowed(message):
+    if not await storage_call(private_access_allowed, message):
         await message.answer("Личный режим Серёги пока не открыт для этого аккаунта.")
         return
 
@@ -1036,28 +1036,22 @@ MARK_WEBHOOK_SECRET = hashlib.sha256(
 background_tasks = set()
 
 
-def background_task_finished(task: asyncio.Task, bot_name: str | None = None):
-    background_tasks.discard(task)
+async def guarded_background(coroutine, bot_name):
     try:
-        task.result()
+        return await coroutine
     except asyncio.CancelledError:
-        pass
+        raise
     except Exception as exc:
-        # A background exception otherwise only appears in Netrun logs.
-        # Count it once here; exceptions handled inside bot handlers do not
-        # reach this callback and will not be counted twice.
         if bot_name in ('serega', 'furia', 'mark'):
-            lab_control.record_event(bot_name, 'errors')
-            record_failure(bot_name, exc, 'background')
-        print('❌ ОШИБКА ФОНОВОЙ ОБРАБОТКИ UPDATE:', type(exc).__name__, exc)
+            await storage_call(lab_control.record_event, bot_name, 'errors')
+            await storage_call(record_failure, bot_name, exc, 'background')
+        print('Background update failed:', type(exc).__name__)
 
 
-def run_in_background(coroutine, bot_name: str | None = None):
-    task = asyncio.create_task(coroutine)
+def run_in_background(coroutine, bot_name=None):
+    task = asyncio.create_task(guarded_background(coroutine, bot_name))
     background_tasks.add(task)
-    task.add_done_callback(
-        lambda finished: background_task_finished(finished, bot_name)
-    )
+    task.add_done_callback(background_tasks.discard)
     return task
 
 
@@ -1112,7 +1106,7 @@ async def serega_webhook_handler(
             }
         )
 
-        lab_control.record_event('serega', 'received')
+        await storage_call(lab_control.record_event, 'serega', 'received')
 
         run_in_background(
             dp.feed_update(
@@ -1127,8 +1121,8 @@ async def serega_webhook_handler(
         )
 
     except Exception as e:
-        lab_control.record_event('serega', 'errors')
-        lab_control.record_diagnostic('serega', 'webhook', 'webhook', e)
+        await storage_call(lab_control.record_event, 'serega', 'errors')
+        await storage_call(lab_control.record_diagnostic, 'serega', 'webhook', 'webhook', e)
 
         print("")
         print(
@@ -1185,7 +1179,7 @@ async def furia_webhook_handler(
             }
         )
 
-        lab_control.record_event('furia', 'received')
+        await storage_call(lab_control.record_event, 'furia', 'received')
 
         run_in_background(
             furia_bot.dp.feed_update(
@@ -1200,8 +1194,8 @@ async def furia_webhook_handler(
         )
 
     except Exception as e:
-        lab_control.record_event('furia', 'errors')
-        lab_control.record_diagnostic('furia', 'webhook', 'webhook', e)
+        await storage_call(lab_control.record_event, 'furia', 'errors')
+        await storage_call(lab_control.record_diagnostic, 'furia', 'webhook', 'webhook', e)
 
         print("")
         print(
@@ -1246,7 +1240,7 @@ async def mark_webhook_handler(
             context={"bot": mark_bot.bot}
         )
 
-        lab_control.record_event('mark', 'received')
+        await storage_call(lab_control.record_event, 'mark', 'received')
 
         run_in_background(
             mark_bot.dp.feed_update(
@@ -1259,8 +1253,8 @@ async def mark_webhook_handler(
         return web.Response(text="OK")
 
     except Exception as e:
-        lab_control.record_event('mark', 'errors')
-        lab_control.record_diagnostic('mark', 'webhook', 'webhook', e)
+        await storage_call(lab_control.record_event, 'mark', 'errors')
+        await storage_call(lab_control.record_diagnostic, 'mark', 'webhook', 'webhook', e)
         print("")
         print("❌ ОШИБКА ПРИ ПРИЁМЕ WEBHOOK МАРКА")
         print(type(e).__name__, e)
@@ -1306,14 +1300,14 @@ async def on_startup(
     try:
         await furia_bot.startup()
     except Exception as exc:
-        lab_control.record_event('furia', 'errors')
-        lab_control.record_diagnostic('furia', 'system', 'startup', exc)
+        await storage_call(lab_control.record_event, 'furia', 'errors')
+        await storage_call(lab_control.record_diagnostic, 'furia', 'system', 'startup', exc)
         raise
     try:
         await mark_bot.startup()
     except Exception as exc:
-        lab_control.record_event('mark', 'errors')
-        lab_control.record_diagnostic('mark', 'system', 'startup', exc)
+        await storage_call(lab_control.record_event, 'mark', 'errors')
+        await storage_call(lab_control.record_diagnostic, 'mark', 'system', 'startup', exc)
         raise
 
 

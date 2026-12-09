@@ -1,3 +1,4 @@
+from storage_async import storage_call
 import asyncio
 import os
 import json
@@ -98,13 +99,13 @@ def register_coach(dp, client, enabled, record_event, record_ai_call, record_usa
         owner = os.getenv("FURIA_COACH_OWNER_ID", "").strip()
         if not owner.isdecimal() or not message.from_user or str(message.from_user.id) != owner:
             return
-        if not enabled("furia"):
+        if not await storage_call(enabled, "furia"):
             return
         if message.text in ("/start", "/reset"):
             async with lock:
                 if message.text == "/reset":
                     try:
-                        await asyncio.to_thread(reset_coach_history, owner)
+                        await storage_call(reset_coach_history, owner)
                     except Exception:
                         await message.answer("Не удалось очистить память. Попробуй позже.")
                         return
@@ -125,7 +126,7 @@ def register_coach(dp, client, enabled, record_event, record_ai_call, record_usa
                     user_text = message.text[:6000]
                     content = user_text
                 request = history + [{"role": "user", "content": content}]
-                record_ai_call("furia", "generation")
+                await storage_call(record_ai_call, "furia", "generation")
                 response = await asyncio.to_thread(
                     client.responses.create,
                     model="gpt-5.6-luna",
@@ -134,7 +135,7 @@ def register_coach(dp, client, enabled, record_event, record_ai_call, record_usa
                     max_output_tokens=1800,
                     store=False,
                 )
-                record_usage(response, "generation")
+                await storage_call(record_usage, response, "generation")
                 answer = response.output_text
                 if not answer:
                     raise ValueError("Empty coach response")
@@ -142,20 +143,20 @@ def register_coach(dp, client, enabled, record_event, record_ai_call, record_usa
                 await message.answer(str(exc))
                 return
             except Exception:
-                record_event("furia", "error")
+                await storage_call(record_event, "furia", "error")
                 await message.answer("Не удалось получить ответ или обработать видео. Попробуй позже.")
                 return
             answer = plain_text(answer)
             try:
-                await asyncio.to_thread(
+                await storage_call(
                     write_coach_history,
                     owner,
                     history + [{"role": "user", "content": user_text}, {"role": "assistant", "content": answer}],
                     revision,
                 )
             except Exception:
-                record_event("furia", "error")
+                await storage_call(record_event, "furia", "error")
                 await message.answer("Внимание: не удалось сохранить контекст.")
             for offset in range(0, len(answer), 3500):
                 await message.answer(answer[offset:offset + 3500], parse_mode=None)
-                record_event("furia", "sent")
+                await storage_call(record_event, "furia", "sent")

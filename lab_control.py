@@ -4,6 +4,7 @@ Requires LAB_PASSWORD (at least 12 characters). Without it all /lab routes retur
 Do not run the old local lab_server.py in the cloud.
 """
 
+from storage_async import storage_call
 import hmac
 from collections import deque
 from datetime import datetime, timezone, timedelta
@@ -267,7 +268,7 @@ def _analytics_snapshot():
         result.append({'date': day, 'bots': {
             name: counts.get(name, _empty_daily_bot()).copy() for name in STATS
         }})
-    return {'timezone': 'UTC', 'days': result, 'read_error': ANALYTICS_LOAD_ERROR}
+    return {'timezone': 'UTC', 'days': result, 'read_error': ANALYTICS_LOAD_ERROR or 'lab_analytics' in _LAB_FAILED}
 
 # v1.2: financial accounting is isolated from bot settings and access lists.
 # Never store prompts, images, chat IDs, transcripts, or API credentials.
@@ -574,7 +575,7 @@ def _costs_snapshot():
             bots[bot] = {'totals': totals,
                          'models': {name: values.copy() for name, values in models.items()}}
         result.append({'date': day, 'bots': bots})
-    return {'timezone': 'UTC', 'days': result, 'read_error': COSTS_LOAD_ERROR,
+    return {'timezone': 'UTC', 'days': result, 'read_error': COSTS_LOAD_ERROR or 'lab_costs' in _LAB_FAILED,
             'currency': 'USD', 'unit': 'micro_usd', 'estimated': True,
             'pricing_version': 2,
             'pricing_mode': 'configured_rates_only',
@@ -701,7 +702,7 @@ def _diagnostics_snapshot():
         'counts': DIAGNOSTICS_COUNTS.copy(),
         'last_error': {bot: next((item['time'] for item in DIAGNOSTICS
                                  if item['bot'] == bot), None) for bot in STATS},
-        'read_error': DIAGNOSTICS_LOAD_ERROR,
+        'read_error': DIAGNOSTICS_LOAD_ERROR or 'lab_diagnostics' in _LAB_FAILED,
         'limit': DIAGNOSTICS_MAX_EVENTS,
         'timezone': 'UTC',
     }
@@ -829,7 +830,8 @@ def _tester_data(user_id):
 
 
 def _private_allowed_unlocked(user_id):
-    return user_id in ENV_PRIVATE_ALLOWED_IDS or user_id in MANAGED_USERS
+    return (not ACCESS_LOAD_ERROR and "lab_access" not in _LAB_FAILED
+            and (user_id in ENV_PRIVATE_ALLOWED_IDS or user_id in MANAGED_USERS))
 
 
 def touch_private_user(user_id):
@@ -950,7 +952,7 @@ def get_bot_enabled(bot):
     if bot not in STATS:
         raise ValueError('Unknown bot')
     with LOCK:
-        return SETTINGS[f'{bot}_enabled']
+        return 'lab_settings' not in _LAB_FAILED and SETTINGS[f'{bot}_enabled']
 
 
 def record_event(bot, kind):
@@ -1050,7 +1052,7 @@ location.assign('/lab/');}catch(err){document.getElementById('error').textConten
 async def page_handler(request):
     if not LAB_ENABLED:
         raise web.HTTPNotFound()
-    if _session(request) is None:
+    if await storage_call(_session, request) is None:
         return _security_headers(web.Response(text=LOGIN_HTML, content_type='text/html', charset='utf-8'))
     try:
         page = (BASE_DIR / 'lab.html').read_text(encoding='utf-8')
@@ -1064,11 +1066,13 @@ async def login_handler(request):
         raise web.HTTPNotFound()
     ip = request.remote or 'unknown'
     now = time.time()
-    with LOCK:
-        failures = [t for t in FAILED_LOGINS.get(ip, []) if now - t < 300]
-        FAILED_LOGINS[ip] = failures
-        if len(failures) >= 10:
-            raise web.HTTPTooManyRequests(text='Повтори через пять минут')
+    def _locked_1067():
+        with LOCK:
+            failures = [t for t in FAILED_LOGINS.get(ip, []) if now - t < 300]
+            FAILED_LOGINS[ip] = failures
+            if len(failures) >= 10:
+                raise web.HTTPTooManyRequests(text='Повтори через пять минут')
+    await storage_call(_locked_1067)
     if request.content_length is None or request.content_length > 1024:
         raise web.HTTPBadRequest(text='Неверный запрос')
     try:
@@ -1077,14 +1081,19 @@ async def login_handler(request):
     except (ValueError, TypeError):
         password = ''
     if not isinstance(password, str) or not hmac.compare_digest(password, PASSWORD):
-        with LOCK:
-            FAILED_LOGINS.setdefault(ip, []).append(now)
+        def _locked_1080():
+            with LOCK:
+                FAILED_LOGINS.setdefault(ip, []).append(now)
+        await storage_call(_locked_1080)
         raise web.HTTPUnauthorized(text='Неверный пароль')
-    with LOCK:
-        FAILED_LOGINS.pop(ip, None)
-        token = secrets.token_urlsafe(32)
-        csrf = secrets.token_urlsafe(32)
-        SESSIONS[token] = (now + SESSION_LIFETIME, csrf)
+    def _locked_1083():
+        with LOCK:
+            FAILED_LOGINS.pop(ip, None)
+            token = secrets.token_urlsafe(32)
+            csrf = secrets.token_urlsafe(32)
+            SESSIONS[token] = (now + SESSION_LIFETIME, csrf)
+        return token, csrf
+    token, csrf = await storage_call(_locked_1083)
     response = _security_headers(web.json_response({'success': True}))
     is_https = request.secure or request.headers.get('X-Forwarded-Proto', '').lower() == 'https'
     response.set_cookie(
@@ -1095,11 +1104,13 @@ async def login_handler(request):
 
 
 async def logout_handler(request):
-    session = _require_session(request)
+    session = await storage_call(_require_session, request)
     token = request.cookies.get(COOKIE_NAME, '')
     _require_csrf(request, session)
-    with LOCK:
-        SESSIONS.pop(token, None)
+    def _locked_1101():
+        with LOCK:
+            SESSIONS.pop(token, None)
+    await storage_call(_locked_1101)
     response = _security_headers(web.json_response({'success': True}))
     response.del_cookie(COOKIE_NAME, path='/lab')
     return response
@@ -1112,30 +1123,38 @@ def _require_csrf(request, session):
 
 
 async def status_handler(request):
-    session = _require_session(request)
-    with LOCK:
-        settings = SETTINGS.copy()
-    with LOCK:
-        stats = {name: values.copy() for name, values in STATS.items()}
-        events = list(EVENTS)[:50]
-        managed_users = sorted(MANAGED_USERS.items())
-        access_load_error = ACCESS_LOAD_ERROR
+    session = await storage_call(_require_session, request)
+    def _locked_1116():
+        with LOCK:
+            settings = SETTINGS.copy()
+        return settings
+    settings = await storage_call(_locked_1116)
+    def _locked_1118():
+        with LOCK:
+            stats = {name: values.copy() for name, values in STATS.items()}
+            events = list(EVENTS)[:50]
+            managed_users = sorted(MANAGED_USERS.items())
+            access_load_error = ACCESS_LOAD_ERROR or "lab_access" in _LAB_FAILED
+        return stats, events, managed_users, access_load_error
+    stats, events, managed_users, access_load_error = await storage_call(_locked_1118)
     result = {'lab': 'online', 'version': '1.4', 'csrf': session[1],
               'started_at': STARTED_AT, 'events': events, 'bots': {},
               'access': {'managed': [{'id': str(uid), 'label': label}
                                      for uid, label in managed_users],
                          'netrun_ids': [str(uid) for uid in sorted(ENV_PRIVATE_ALLOWED_IDS)],
                          'limit': ACCESS_LIMIT, 'read_error': access_load_error,
-                          'testers_read_error': TESTERS_LOAD_ERROR}}
-    with LOCK:
-        for entry in result['access']['managed']:
-            entry.update(_tester_data(int(entry['id'])))
-        result['access']['netrun'] = [
-            {'id': str(uid), **_tester_data(uid)}
-            for uid in sorted(ENV_PRIVATE_ALLOWED_IDS)
-        ]
+                          'testers_read_error': TESTERS_LOAD_ERROR or 'lab_testers' in _LAB_FAILED}}
+    def _locked_1130():
+        with LOCK:
+            for entry in result['access']['managed']:
+                entry.update(_tester_data(int(entry['id'])))
+            result['access']['netrun'] = [
+                {'id': str(uid), **_tester_data(uid)}
+                for uid in sorted(ENV_PRIVATE_ALLOWED_IDS)
+            ]
+    await storage_call(_locked_1130)
     for bot, name in (('serega', 'Серёга'), ('furia', 'Фурия'), ('mark', 'Марк')):
-        data = {'name': name, 'enabled': settings[f'{bot}_enabled'],
+        data = {'name': name, 'enabled': settings[f'{bot}_enabled'] and 'lab_settings' not in _LAB_FAILED,
                 'stats': stats[bot]}
         if bot != 'serega':
             data.update({
@@ -1144,15 +1163,17 @@ async def status_handler(request):
                 'delay_max': settings[f'{bot}_delay_max'],
             })
         result['bots'][bot] = data
-    with LOCK:
-        result['analytics'] = _analytics_snapshot()
-        result['costs'] = _costs_snapshot()
-        result['diagnostics'] = _diagnostics_snapshot()
+    def _locked_1147():
+        with LOCK:
+            result['analytics'] = _analytics_snapshot()
+            result['costs'] = _costs_snapshot()
+            result['diagnostics'] = _diagnostics_snapshot()
+    await storage_call(_locked_1147)
     return _security_headers(web.json_response(result))
 
 
 async def settings_handler(request):
-    session = _require_session(request)
+    session = await storage_call(_require_session, request)
     _require_csrf(request, session)
     if request.content_length is None or request.content_length > 2048:
         raise web.HTTPRequestEntityTooLarge(max_size=2048, actual_size=request.content_length or 0)
@@ -1166,12 +1187,14 @@ async def settings_handler(request):
             f'{bot}_delay_min': data['delay_min'],
             f'{bot}_delay_max': data['delay_max'],
         }
-        with LOCK:
-            updated = SETTINGS | values
-            if not valid_settings(updated):
-                raise ValueError('Некорректные значения')
-            _save_settings(updated)
-            SETTINGS.update(updated)
+        def _locked_1169():
+            with LOCK:
+                updated = SETTINGS | values
+                if not valid_settings(updated):
+                    raise ValueError('Некорректные значения')
+                _save_settings(updated)
+                SETTINGS.update(updated)
+        await storage_call(_locked_1169)
     except (ValueError, TypeError, KeyError) as exc:
         raise web.HTTPBadRequest(text=f'Неверные настройки: {exc}')
     except OSError:
@@ -1181,7 +1204,7 @@ async def settings_handler(request):
 
 
 async def power_handler(request):
-    session = _require_session(request)
+    session = await storage_call(_require_session, request)
     _require_csrf(request, session)
     if request.content_length is None or request.content_length > 512:
         raise web.HTTPBadRequest(text='Неверный запрос')
@@ -1193,23 +1216,25 @@ async def power_handler(request):
             raise ValueError('enabled должен быть true или false')
         bot = data['bot']
         enabled = data['enabled']
-        with LOCK:
-            updated = SETTINGS | {f'{bot}_enabled': enabled}
-            if not valid_settings(updated):
-                raise ValueError('Некорректные настройки')
-            _save_settings(updated)
-            SETTINGS.update(updated)
+        def _locked_1196():
+            with LOCK:
+                updated = SETTINGS | {f'{bot}_enabled': enabled}
+                if not valid_settings(updated):
+                    raise ValueError('Некорректные настройки')
+                _save_settings(updated)
+                SETTINGS.update(updated)
+        await storage_call(_locked_1196)
     except (ValueError, TypeError, KeyError) as exc:
         raise web.HTTPBadRequest(text=f'Неверные настройки: {exc}')
     except OSError:
         raise web.HTTPInternalServerError(text='Не удалось сохранить переключатель')
-    record_event(bot, 'power_on' if enabled else 'power_off')
+    await storage_call(record_event, bot, 'power_on' if enabled else 'power_off')
     print(f'🧪 Лаборатория: {bot} → {"ВКЛ" if enabled else "ВЫКЛ"}')
     return _security_headers(web.json_response({'success': True, 'bot': bot, 'enabled': enabled}))
 
 
 async def access_add_handler(request):
-    session = _require_session(request)
+    session = await storage_call(_require_session, request)
     _require_csrf(request, session)
     if request.content_length is None or request.content_length > 512:
         raise web.HTTPBadRequest(text='Неверный размер запроса')
@@ -1224,28 +1249,30 @@ async def access_add_handler(request):
         label = label.strip()
     except (ValueError, TypeError) as exc:
         raise web.HTTPBadRequest(text=str(exc))
-    with LOCK:
-        if ACCESS_LOAD_ERROR:
-            raise web.HTTPServiceUnavailable(text='Файл доступа повреждён. Исправь его вручную.')
-        if user_id in ENV_PRIVATE_ALLOWED_IDS:
-            raise web.HTTPConflict(text='Этот ID уже разрешён через секрет Netrun')
-        if user_id in MANAGED_USERS:
-            raise web.HTTPConflict(text='Этот Telegram ID уже добавлен')
-        if len(MANAGED_USERS) >= ACCESS_LIMIT:
-            raise web.HTTPConflict(text='Достигнут лимит пользователей')
-        updated = MANAGED_USERS | {user_id: label}
-        try:
-            _save_access(updated)
-        except OSError:
-            raise web.HTTPInternalServerError(text='Не удалось сохранить список доступа')
-        MANAGED_USERS.clear()
-        MANAGED_USERS.update(updated)
+    def _locked_1227():
+        with LOCK:
+            if ACCESS_LOAD_ERROR:
+                raise web.HTTPServiceUnavailable(text='Файл доступа повреждён. Исправь его вручную.')
+            if user_id in ENV_PRIVATE_ALLOWED_IDS:
+                raise web.HTTPConflict(text='Этот ID уже разрешён через секрет Netrun')
+            if user_id in MANAGED_USERS:
+                raise web.HTTPConflict(text='Этот Telegram ID уже добавлен')
+            if len(MANAGED_USERS) >= ACCESS_LIMIT:
+                raise web.HTTPConflict(text='Достигнут лимит пользователей')
+            updated = MANAGED_USERS | {user_id: label}
+            try:
+                _save_access(updated)
+            except OSError:
+                raise web.HTTPInternalServerError(text='Не удалось сохранить список доступа')
+            MANAGED_USERS.clear()
+            MANAGED_USERS.update(updated)
+    await storage_call(_locked_1227)
     print('🧪 Лаборатория: пользователь добавлен в список доступа')
     return _security_headers(web.json_response({'success': True}))
 
 
 async def access_remove_handler(request):
-    session = _require_session(request)
+    session = await storage_call(_require_session, request)
     _require_csrf(request, session)
     if request.content_length is None or request.content_length > 256:
         raise web.HTTPBadRequest(text='Неверный размер запроса')
@@ -1256,34 +1283,36 @@ async def access_remove_handler(request):
             raise ValueError('Неверный Telegram ID')
     except (ValueError, TypeError) as exc:
         raise web.HTTPBadRequest(text=str(exc))
-    with LOCK:
-        if ACCESS_LOAD_ERROR:
-            raise web.HTTPServiceUnavailable(text='Файл доступа повреждён. Исправь его вручную.')
-        if user_id not in MANAGED_USERS:
-            raise web.HTTPNotFound(text='Пользователь не найден в списке Лаборатории')
-        updated = MANAGED_USERS.copy()
-        del updated[user_id]
-        try:
-            _save_access(updated)
-        except OSError:
-            raise web.HTTPInternalServerError(text='Не удалось сохранить список доступа')
-        MANAGED_USERS.clear()
-        MANAGED_USERS.update(updated)
-        if not TESTERS_LOAD_ERROR and user_id not in ENV_PRIVATE_ALLOWED_IDS and user_id in TESTERS:
-            updated_testers = TESTERS.copy()
-            updated_testers.pop(user_id, None)
+    def _locked_1259():
+        with LOCK:
+            if ACCESS_LOAD_ERROR:
+                raise web.HTTPServiceUnavailable(text='Файл доступа повреждён. Исправь его вручную.')
+            if user_id not in MANAGED_USERS:
+                raise web.HTTPNotFound(text='Пользователь не найден в списке Лаборатории')
+            updated = MANAGED_USERS.copy()
+            del updated[user_id]
             try:
-                _save_testers(updated_testers)
-                TESTERS.clear()
-                TESTERS.update(updated_testers)
+                _save_access(updated)
             except OSError:
-                print('⚠️ Лаборатория: не удалось очистить статистику удалённого участника')
+                raise web.HTTPInternalServerError(text='Не удалось сохранить список доступа')
+            MANAGED_USERS.clear()
+            MANAGED_USERS.update(updated)
+            if not TESTERS_LOAD_ERROR and user_id not in ENV_PRIVATE_ALLOWED_IDS and user_id in TESTERS:
+                updated_testers = TESTERS.copy()
+                updated_testers.pop(user_id, None)
+                try:
+                    _save_testers(updated_testers)
+                    TESTERS.clear()
+                    TESTERS.update(updated_testers)
+                except OSError:
+                    print('⚠️ Лаборатория: не удалось очистить статистику удалённого участника')
+    await storage_call(_locked_1259)
     print('🧪 Лаборатория: пользователь удалён из списка доступа')
     return _security_headers(web.json_response({'success': True}))
 
 
 async def tester_limit_handler(request):
-    session = _require_session(request)
+    session = await storage_call(_require_session, request)
     _require_csrf(request, session)
     if request.content_length is None or request.content_length > 256:
         raise web.HTTPBadRequest(text='Неверный размер запроса')
@@ -1297,25 +1326,27 @@ async def tester_limit_handler(request):
             raise ValueError('Лимит должен быть целым числом от 0 до 10000')
     except (ValueError, TypeError) as exc:
         raise web.HTTPBadRequest(text=str(exc))
-    with LOCK:
-        if TESTERS_LOAD_ERROR:
-            raise web.HTTPServiceUnavailable(text='Файл статистики повреждён. Изменения заблокированы.')
-        if not _private_allowed_unlocked(user_id):
-            raise web.HTTPNotFound(text='Участник не найден')
-        item = _tester_data(user_id)
-        item['limit'] = limit
-        updated = TESTERS | {user_id: item}
-        try:
-            _save_testers(updated)
-        except OSError:
-            raise web.HTTPInternalServerError(text='Не удалось сохранить лимит')
-        TESTERS.clear()
-        TESTERS.update(updated)
+    def _locked_1300():
+        with LOCK:
+            if TESTERS_LOAD_ERROR:
+                raise web.HTTPServiceUnavailable(text='Файл статистики повреждён. Изменения заблокированы.')
+            if not _private_allowed_unlocked(user_id):
+                raise web.HTTPNotFound(text='Участник не найден')
+            item = _tester_data(user_id)
+            item['limit'] = limit
+            updated = TESTERS | {user_id: item}
+            try:
+                _save_testers(updated)
+            except OSError:
+                raise web.HTTPInternalServerError(text='Не удалось сохранить лимит')
+            TESTERS.clear()
+            TESTERS.update(updated)
+    await storage_call(_locked_1300)
     return _security_headers(web.json_response({'success': True}))
 
 
 async def tester_reset_handler(request):
-    session = _require_session(request)
+    session = await storage_call(_require_session, request)
     _require_csrf(request, session)
     if request.content_length is None or request.content_length > 256:
         raise web.HTTPBadRequest(text='Неверный размер запроса')
@@ -1326,40 +1357,44 @@ async def tester_reset_handler(request):
             raise ValueError('Неверный Telegram ID')
     except (ValueError, TypeError) as exc:
         raise web.HTTPBadRequest(text=str(exc))
-    with LOCK:
-        if TESTERS_LOAD_ERROR:
-            raise web.HTTPServiceUnavailable(text='Файл статистики повреждён. Изменения заблокированы.')
-        if not _private_allowed_unlocked(user_id):
-            raise web.HTTPNotFound(text='Участник не найден')
-        item = _tester_data(user_id)
-        item['requests'] = 0
-        updated = TESTERS | {user_id: item}
-        try:
-            _save_testers(updated)
-        except OSError:
-            raise web.HTTPInternalServerError(text='Не удалось сбросить счётчик')
-        TESTERS.clear()
-        TESTERS.update(updated)
+    def _locked_1329():
+        with LOCK:
+            if TESTERS_LOAD_ERROR:
+                raise web.HTTPServiceUnavailable(text='Файл статистики повреждён. Изменения заблокированы.')
+            if not _private_allowed_unlocked(user_id):
+                raise web.HTTPNotFound(text='Участник не найден')
+            item = _tester_data(user_id)
+            item['requests'] = 0
+            updated = TESTERS | {user_id: item}
+            try:
+                _save_testers(updated)
+            except OSError:
+                raise web.HTTPInternalServerError(text='Не удалось сбросить счётчик')
+            TESTERS.clear()
+            TESTERS.update(updated)
+    await storage_call(_locked_1329)
     return _security_headers(web.json_response({'success': True}))
 
 
 
 async def diagnostics_clear_handler(request):
     """Clear only the diagnostic journal, not legacy stats or costs."""
-    session = _require_session(request)
+    session = await storage_call(_require_session, request)
     _require_csrf(request, session)
     if request.content_length is not None and request.content_length > 256:
         raise web.HTTPBadRequest(text='Неверный размер запроса')
-    with LOCK:
-        if DIAGNOSTICS_LOAD_ERROR:
-            raise web.HTTPServiceUnavailable(text='Журнал повреждён. Очистка заблокирована.')
-        empty_counts = {bot: 0 for bot in STATS}
-        try:
-            _save_diagnostics([], empty_counts)
-        except OSError:
-            raise web.HTTPInternalServerError(text='Не удалось очистить журнал')
-        DIAGNOSTICS.clear()
-        DIAGNOSTICS_COUNTS.update(empty_counts)
+    def _locked_1353():
+        with LOCK:
+            if DIAGNOSTICS_LOAD_ERROR:
+                raise web.HTTPServiceUnavailable(text='Журнал повреждён. Очистка заблокирована.')
+            empty_counts = {bot: 0 for bot in STATS}
+            try:
+                _save_diagnostics([], empty_counts)
+            except OSError:
+                raise web.HTTPInternalServerError(text='Не удалось очистить журнал')
+            DIAGNOSTICS.clear()
+            DIAGNOSTICS_COUNTS.update(empty_counts)
+    await storage_call(_locked_1353)
     return _security_headers(web.json_response({'success': True}))
 
 
