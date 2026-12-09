@@ -55,50 +55,32 @@ class BotMemory:
 
             return self.messages
 
-    async def save(self):
+    async def put(self, key, record):
         async with self.lock:
             if not self.ready or self.failed:
-                raise StorageIntegrityError(
-                    "Memory storage is not writable"
-                )
-
-            snapshot = deepcopy(
-                dict(
-                    list(self.messages.items())[
-                        -self.max_records:
-                    ]
-                )
-            )
-
-            task = asyncio.create_task(
-                asyncio.to_thread(
-                    self.storage.write,
-                    self.key,
-                    snapshot,
-                    self.revision,
-                )
-            )
-
+                raise StorageIntegrityError("Memory storage is not writable")
+            candidate = deepcopy(self.messages)
+            candidate[key] = deepcopy(record)
+            snapshot = dict(list(candidate.items())[-self.max_records:])
+            task = asyncio.create_task(asyncio.to_thread(
+                self.storage.write, self.key, snapshot, self.revision
+            ))
+            cancelled = False
             try:
-                document = await asyncio.shield(task)
-
-            except asyncio.CancelledError:
-                try:
-                    document = await task
-                    self.revision = document.revision
-                except Exception:
-                    self.failed = True
-
-                raise
-
-            except Exception:
+                while True:
+                    try:
+                        document = await asyncio.shield(task)
+                        break
+                    except asyncio.CancelledError:
+                        if task.cancelled():
+                            raise
+                        cancelled = True
+                self.revision = document.revision
+                self.messages.clear()
+                self.messages.update(snapshot)
+            except BaseException:
                 self.failed = True
                 raise
-
-            self.revision = document.revision
-
-            while len(self.messages) > self.max_records:
-                oldest = next(iter(self.messages))
-                del self.messages[oldest]
-
+            if cancelled:
+                raise asyncio.CancelledError
             return self.revision

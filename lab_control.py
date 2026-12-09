@@ -17,6 +17,42 @@ from pathlib import Path
 
 from aiohttp import web
 
+
+from persistent_storage import PostgresStorage, get_backend
+
+_LAB_BACKEND = get_backend()
+_LAB_REVISIONS = {}
+_LAB_FAILED = set()
+
+
+def _document_exists(path):
+    return True if _LAB_BACKEND == 'postgres' else path.exists()
+
+
+def _read_document(path, max_bytes=None):
+    if _LAB_BACKEND == 'local':
+        if max_bytes is not None and path.stat().st_size > max_bytes:
+            raise ValueError('Document too large')
+        return json.loads(path.read_text(encoding='utf-8'))
+    document = PostgresStorage().read(path.stem)
+    if max_bytes is not None and len(json.dumps(document.payload, ensure_ascii=False).encode('utf-8')) > max_bytes:
+        raise ValueError('Document too large')
+    _LAB_REVISIONS[path.stem] = document.revision
+    return document.payload
+
+
+def _write_document(path, payload):
+    key = path.stem
+    if key in _LAB_FAILED or key not in _LAB_REVISIONS:
+        raise OSError('Lab document not writable')
+    try:
+        document = PostgresStorage().write(key, payload, _LAB_REVISIONS[key])
+    except Exception as exc:
+        _LAB_FAILED.add(key)
+        raise OSError('Lab persistence failed') from exc
+    _LAB_REVISIONS[key] = document.revision
+
+
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path('/data') if Path('/data').is_dir() else BASE_DIR
 SETTINGS_FILE = DATA_DIR / 'lab_settings.json'
@@ -58,12 +94,10 @@ STATS = {name: {'received': 0, 'sent': 0, 'errors': 0, 'skipped': 0,
          for name in ('serega', 'furia', 'mark')}
 # Store only aggregate counts and recent event metadata, never user content.
 def _load_activity():
-    if not ACTIVITY_FILE.exists():
+    if not _document_exists(ACTIVITY_FILE):
         return
     try:
-        if ACTIVITY_FILE.stat().st_size > 256 * 1024:
-            raise ValueError('Activity file is too large')
-        data = json.loads(ACTIVITY_FILE.read_text(encoding='utf-8'))
+        data = _read_document(ACTIVITY_FILE, 256 * 1024)
         if not isinstance(data, dict) or data.get('version') != 1:
             raise ValueError('Unknown activity format')
         stats = data.get('stats')
@@ -99,11 +133,16 @@ def _load_activity():
         EVENTS.extend(recent)
         print(f'🧪 Лаборатория: статистика восстановлена из {ACTIVITY_FILE}')
     except (OSError, ValueError, TypeError, KeyError) as exc:
+        if _LAB_BACKEND == 'postgres':
+            raise
         print(f'⚠️ Лаборатория: статистика не восстановлена ({type(exc).__name__}); начинаем с нуля.')
 
 
 def _save_activity():
     """Called under LOCK; atomic replacement keeps the previous valid snapshot."""
+    if _LAB_BACKEND == 'postgres':
+        _write_document(ACTIVITY_FILE, {'version': 1, 'stats': STATS, 'events': list(EVENTS)})
+        return
     temporary = ACTIVITY_FILE.with_suffix('.json.tmp')
     try:
         with temporary.open('w', encoding='utf-8') as file:
@@ -129,12 +168,10 @@ def _empty_daily_bot():
 
 
 def _load_analytics():
-    if not ANALYTICS_FILE.exists():
+    if not _document_exists(ANALYTICS_FILE):
         return {}, False
     try:
-        if ANALYTICS_FILE.stat().st_size > 128 * 1024:
-            raise ValueError('Analytics file is too large')
-        data = json.loads(ANALYTICS_FILE.read_text(encoding='utf-8'))
+        data = _read_document(ANALYTICS_FILE, 128 * 1024)
         if (not isinstance(data, dict) or data.get('version') != 1
                 or not isinstance(data.get('days'), dict)
                 or len(data['days']) > ANALYTICS_RETENTION_DAYS):
@@ -158,11 +195,16 @@ def _load_analytics():
         print(f'🧪 Лаборатория: аналитика восстановлена ({len(loaded)} дней)')
         return loaded, False
     except (OSError, ValueError, TypeError) as exc:
+        if _LAB_BACKEND == 'postgres':
+            raise
         print(f'⚠️ Лаборатория: аналитика повреждена ({type(exc).__name__}); запись заблокирована.')
         return {}, True
 
 
 def _save_analytics(days):
+    if _LAB_BACKEND == 'postgres':
+        _write_document(ANALYTICS_FILE, {'version': 1, 'days': days})
+        return
     temporary = ANALYTICS_FILE.with_suffix('.json.tmp')
     try:
         with temporary.open('w', encoding='utf-8') as file:
@@ -257,12 +299,10 @@ def _empty_cost_model():
 
 
 def _load_costs():
-    if not COSTS_FILE.exists():
+    if not _document_exists(COSTS_FILE):
         return {}, False
     try:
-        if COSTS_FILE.stat().st_size > 512 * 1024:
-            raise ValueError('Cost file too large')
-        data = json.loads(COSTS_FILE.read_text(encoding='utf-8'))
+        data = _read_document(COSTS_FILE, 512 * 1024)
         version = data.get('version') if isinstance(data, dict) else None
         if (version not in (1, 2) or not isinstance(data.get('days'), dict)
                 or len(data['days']) > COSTS_RETENTION_DAYS):
@@ -292,11 +332,16 @@ def _load_costs():
             print('🧪 Лаборатория: расходы v1.1 загружены без потери истории')
         return loaded, False
     except (OSError, ValueError, TypeError, OverflowError):
+        if _LAB_BACKEND == 'postgres':
+            raise
         print('⚠️ Лаборатория: файл расходов повреждён; запись расходов заблокирована.')
         return {}, True
 
 
 def _save_costs(days):
+    if _LAB_BACKEND == 'postgres':
+        _write_document(COSTS_FILE, {'version': 2, 'days': days})
+        return
     temporary = COSTS_FILE.with_suffix('.json.tmp')
     try:
         with temporary.open('w', encoding='utf-8') as file:
@@ -552,12 +597,10 @@ DIAGNOSTICS_COUNTS = {bot: 0 for bot in STATS}
 
 
 def _load_diagnostics():
-    if not DIAGNOSTICS_FILE.exists():
+    if not _document_exists(DIAGNOSTICS_FILE):
         return [], {bot: 0 for bot in STATS}, False
     try:
-        if DIAGNOSTICS_FILE.stat().st_size > 128 * 1024:
-            raise ValueError('Diagnostic file too large')
-        data = json.loads(DIAGNOSTICS_FILE.read_text(encoding='utf-8'))
+        data = _read_document(DIAGNOSTICS_FILE, 128 * 1024)
         if (not isinstance(data, dict) or data.get('version') != 1
                 or not isinstance(data.get('events'), list)
                 or len(data['events']) > DIAGNOSTICS_MAX_EVENTS
@@ -590,12 +633,17 @@ def _load_diagnostics():
         print(f'🧪 Лаборатория: журнал диагностики восстановлен ({len(events)} записей)')
         return events, counts.copy(), False
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        if _LAB_BACKEND == 'postgres':
+            raise
         print('⚠️ Лаборатория: журнал диагностики повреждён; запись заблокирована.')
         return [], {bot: 0 for bot in STATS}, True
 
 
 def _save_diagnostics(events, counts):
     """Called under LOCK; a failed write leaves the old file untouched."""
+    if _LAB_BACKEND == 'postgres':
+        _write_document(DIAGNOSTICS_FILE, {'version': 1, 'events': events, 'counts': counts})
+        return
     temporary = DIAGNOSTICS_FILE.with_suffix('.json.tmp')
     try:
         with temporary.open('w', encoding='utf-8') as file:
@@ -676,12 +724,10 @@ def _valid_label(value):
 
 
 def _load_access():
-    if not ACCESS_FILE.exists():
+    if not _document_exists(ACCESS_FILE):
         return {}, False
     try:
-        if ACCESS_FILE.stat().st_size > 16 * 1024:
-            raise ValueError('Access file too large')
-        data = json.loads(ACCESS_FILE.read_text(encoding='utf-8'))
+        data = _read_document(ACCESS_FILE, 16 * 1024)
         if not isinstance(data, dict) or data.get('version') != 1 or not isinstance(data.get('users'), list):
             raise ValueError('Unknown access file format')
         users = data['users']
@@ -699,11 +745,16 @@ def _load_access():
         print(f'🧪 Лаборатория: список доступа восстановлен ({len(result)} пользователей)')
         return result, False
     except (OSError, ValueError, TypeError) as exc:
+        if _LAB_BACKEND == 'postgres':
+            raise
         print(f'⚠️ Лаборатория: список доступа повреждён ({type(exc).__name__}); управление заблокировано.')
         return {}, True
 
 
 def _save_access(users):
+    if _LAB_BACKEND == 'postgres':
+        _write_document(ACCESS_FILE, {'version': 1, 'users': [{'id': str(user_id), 'label': label} for user_id, label in sorted(users.items())]})
+        return
     temporary = ACCESS_FILE.with_suffix('.json.tmp')
     try:
         with temporary.open('w', encoding='utf-8') as file:
@@ -723,12 +774,10 @@ MANAGED_USERS, ACCESS_LOAD_ERROR = _load_access()
 # Private tester counters/limits live in their own file. Existing v0.8 access
 # lists remain unchanged. No messages, pictures or chat history are stored.
 def _load_testers():
-    if not TESTERS_FILE.exists():
+    if not _document_exists(TESTERS_FILE):
         return {}, False
     try:
-        if TESTERS_FILE.stat().st_size > 64 * 1024:
-            raise ValueError('Tester file too large')
-        data = json.loads(TESTERS_FILE.read_text(encoding='utf-8'))
+        data = _read_document(TESTERS_FILE, 64 * 1024)
         if (not isinstance(data, dict) or data.get('version') != 1
                 or not isinstance(data.get('users'), dict)
                 or len(data['users']) > 128):
@@ -750,11 +799,16 @@ def _load_testers():
         print(f'🧪 Лаборатория: статистика тестировщиков восстановлена ({len(result)})')
         return result, False
     except (OSError, ValueError, TypeError) as exc:
+        if _LAB_BACKEND == 'postgres':
+            raise
         print(f'⚠️ Лаборатория: файл тестировщиков повреждён ({type(exc).__name__}); лимиты заблокированы.')
         return {}, True
 
 
 def _save_testers(users):
+    if _LAB_BACKEND == 'postgres':
+        _write_document(TESTERS_FILE, {'version': 1, 'users': {str(uid): data for uid, data in sorted(users.items())}})
+        return
     temporary = TESTERS_FILE.with_suffix('.json.tmp')
     try:
         with temporary.open('w', encoding='utf-8') as file:
@@ -859,10 +913,10 @@ def valid_settings(value):
 
 
 def load_settings():
-    if not SETTINGS_FILE.exists():
+    if not _document_exists(SETTINGS_FILE):
         return DEFAULT_SETTINGS.copy()
     try:
-        saved = json.loads(SETTINGS_FILE.read_text(encoding='utf-8'))
+        saved = _read_document(SETTINGS_FILE)
         if not isinstance(saved, dict):
             raise ValueError('Not an object')
         values = DEFAULT_SETTINGS | saved
@@ -870,6 +924,8 @@ def load_settings():
             raise ValueError('Invalid ranges')
         return values
     except (OSError, ValueError, TypeError) as exc:
+        if _LAB_BACKEND == 'postgres':
+            raise
         print(f'⚠️ Лаборатория: настройки не прочитаны ({type(exc).__name__}), использованы стандартные.')
         return DEFAULT_SETTINGS.copy()
 
@@ -927,6 +983,9 @@ def record_event(bot, kind):
 
 
 def _save_settings(settings):
+    if _LAB_BACKEND == 'postgres':
+        _write_document(SETTINGS_FILE, settings)
+        return
     temporary = SETTINGS_FILE.with_suffix('.json.tmp')
     try:
         with temporary.open('w', encoding='utf-8') as file:

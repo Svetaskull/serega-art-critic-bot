@@ -119,8 +119,6 @@ os.makedirs(VIDEO_CACHE_DIR, exist_ok=True)
 
 memory_store = BotMemory("mark_memory", DATA_DIR, MAX_SAVED_MEMORIES)
 
-async def save_memory():
-    await memory_store.save()
 
 
 def make_memory_key(chat_id, message_id):
@@ -1553,7 +1551,7 @@ async def channel_post_handler(
         sent_message.message_id
     )
 
-    mark_messages[memory_key] = {
+    await memory_store.put(memory_key, {
         "post": post,
 
         "photo_file_id": (
@@ -1577,9 +1575,7 @@ async def channel_post_handler(
         ),
 
         "history": history
-    }
-
-    await save_memory()
+    })
 
     print(
         "💬 Марк прокомментировал пост."
@@ -1819,9 +1815,7 @@ async def reply_to_mark_handler(
         )
     )
 
-    mark_messages[
-        new_memory_key
-    ] = {
+    await memory_store.put(new_memory_key, {
         "post": post,
 
         "photo_file_id": (
@@ -1845,9 +1839,7 @@ async def reply_to_mark_handler(
         ),
 
         "history": history
-    }
-
-    await save_memory()
+    })
 
     print(
         f"🧠 Реплик в текущем "
