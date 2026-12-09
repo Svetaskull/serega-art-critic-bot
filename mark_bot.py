@@ -1,3 +1,4 @@
+from bot_memory import BotMemory
 import asyncio
 import random
 import base64
@@ -116,63 +117,10 @@ os.makedirs(VIDEO_CACHE_DIR, exist_ok=True)
 # ПАМЯТЬ
 # =========================================================
 
-def load_memory():
+memory_store = BotMemory("mark_memory", DATA_DIR, MAX_SAVED_MEMORIES)
 
-    if not os.path.exists(MEMORY_FILE):
-        print("🆕 Файла памяти пока нет. Начинаем с чистого листа.")
-        return {}
-
-    try:
-
-        with open(MEMORY_FILE, "r", encoding="utf-8") as f:
-            memory = json.load(f)
-
-        print(f"💾 Память загружена: {len(memory)} записей.")
-
-        return memory
-
-    except Exception as e:
-        record_mark_failure(e, 'startup', 'system')
-
-        print("⚠️ Не удалось загрузить память:")
-        print(type(e).__name__)
-        print(e)
-
-        return {}
-
-
-def save_memory():
-
-    global mark_messages
-
-    if len(mark_messages) > MAX_SAVED_MEMORIES:
-
-        items = list(mark_messages.items())
-        items = items[-MAX_SAVED_MEMORIES:]
-
-        mark_messages = dict(items)
-
-    try:
-
-        temp_file = MEMORY_FILE + ".tmp"
-
-        with open(temp_file, "w", encoding="utf-8") as f:
-
-            json.dump(
-                mark_messages,
-                f,
-                ensure_ascii=False,
-                indent=2
-            )
-
-        os.replace(temp_file, MEMORY_FILE)
-
-    except Exception as e:
-        record_mark_failure(e, 'other', 'system')
-
-        print("⚠️ Не удалось сохранить память:")
-        print(type(e).__name__)
-        print(e)
+async def save_memory():
+    await memory_store.save()
 
 
 def make_memory_key(chat_id, message_id):
@@ -180,7 +128,7 @@ def make_memory_key(chat_id, message_id):
     return f"{chat_id}:{message_id}"
 
 
-mark_messages = load_memory()
+mark_messages = memory_store.messages
 
 
 # =========================================================
@@ -1631,7 +1579,7 @@ async def channel_post_handler(
         "history": history
     }
 
-    save_memory()
+    await save_memory()
 
     print(
         "💬 Марк прокомментировал пост."
@@ -1899,7 +1847,7 @@ async def reply_to_mark_handler(
         "history": history
     }
 
-    save_memory()
+    await save_memory()
 
     print(
         f"🧠 Реплик в текущем "
@@ -1921,6 +1869,9 @@ async def reply_to_mark_handler(
 # =========================================================
 
 async def startup():
+
+    global mark_messages
+    mark_messages = await memory_store.load()
 
     print("")
     print(
