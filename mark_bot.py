@@ -1,4 +1,5 @@
 from storage_async import storage_call
+from dolboebometer_router import create_private_router
 from bot_memory import BotMemory
 import asyncio
 import random
@@ -39,6 +40,11 @@ dp = Dispatcher()
 # Keeping the fallback makes deployment safe before new secrets are added.
 mark_openai_key = os.getenv("MARK_OPENAI_API_KEY") or os.getenv("OPENAI_API_KEY")
 client = OpenAI(api_key=mark_openai_key)
+
+async def private_mark_enabled(message):
+    return await storage_call(get_bot_enabled, "mark")
+
+dp.include_router(create_private_router(client, enabled_filter=private_mark_enabled))
 
 
 def record_mark_failure(error, operation='handle_update', source=None):
@@ -1345,7 +1351,7 @@ async def generate_mark_comment(
 
 @dp.message(
     lambda message:
-    message.is_automatic_forward
+    message.chat.type != "private" and message.is_automatic_forward
 )
 async def channel_post_handler(
     message: Message
@@ -1593,7 +1599,7 @@ async def channel_post_handler(
 
 @dp.message(
     lambda message:
-    message.reply_to_message
+    message.chat.type != "private" and message.reply_to_message
     is not None
 )
 async def reply_to_mark_handler(
